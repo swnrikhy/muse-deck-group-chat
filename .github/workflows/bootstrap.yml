@@ -1,0 +1,91 @@
+name: Build Muse Deck (Mac + Android)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip source
+        run: unzip -o muse-deck-0.4.0-source.zip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Fetch app icons from upstream (binary files not in this repo)
+        run: |
+          mkdir -p src-tauri/icons
+          for f in 32x32.png 128x128.png 128x128@2x.png icon.icns icon.ico icon.png; do
+            curl -fsSL "https://raw.githubusercontent.com/moccalatte/muse-deck/main/src-tauri/icons/$f" -o "src-tauri/icons/$f"
+          done
+      - run: npm ci
+      - run: node scripts/fetch-wireproxy.mjs x86_64-apple-darwin
+      - run: node scripts/fetch-xray.mjs x86_64-apple-darwin
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build DMG
+        run: npx tauri build --target x86_64-apple-darwin --bundles dmg
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: muse-deck-macos-x64
+          if-no-files-found: error
+          path: src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip source
+        run: unzip -o muse-deck-0.4.0-source.zip
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Install Android platform and build tools
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Fetch binary files from upstream if missing
+        run: |
+          base="https://raw.githubusercontent.com/moccalatte/muse-deck/main"
+          icon="android/app/src/main/res/drawable-nodpi/ic_launcher_foreground.png"
+          if [ ! -f "$icon" ]; then
+            mkdir -p "$(dirname "$icon")"
+            curl -fsSL "$base/$icon" -o "$icon"
+          fi
+          jar="android/gradle/wrapper/gradle-wrapper.jar"
+          if [ ! -f "$jar" ]; then
+            mkdir -p "$(dirname "$jar")"
+            curl -fsSL "$base/$jar" -o "$jar"
+          fi
+          chmod +x android/gradlew
+      - name: Unit tests
+        working-directory: android
+        run: ./gradlew testReleaseUnitTest
+      - name: Lint
+        working-directory: android
+        run: ./gradlew lintRelease
+      - name: Build APK
+        working-directory: android
+        run: ./gradlew assembleRelease
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: muse-deck-android-apk
+          if-no-files-found: error
+          path: android/app/build/outputs/apk/release/*.apk
